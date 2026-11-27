@@ -92,6 +92,16 @@ def test_rms_norm_uses_reference_fallback_on_cpu():
     assert torch.allclose(actual, expected)
 
 
+def test_weighted_situ_glu_applies_fp32_routing_weights_before_cast():
+    gate_up = torch.tensor([[0.9, -2.0, 3.0, -4.0]], dtype=torch.bfloat16)
+    probs = torch.tensor([[0.37]], dtype=torch.float32)
+    actual = get_ops().weighted_situ_glu(gate_up, probs, beta=4.0, linear_beta=25.0)
+
+    gate, up = gate_up.float().chunk(2, dim=-1)
+    expected = 4.0 * (gate / 4.0).tanh() * gate.sigmoid() * (25.0 * (up / 25.0).tanh()) * probs
+    torch.testing.assert_close(actual, expected.bfloat16(), rtol=0, atol=0)
+
+
 def test_provider_modules_are_discovered_from_provider_packages():
     cpu_modules = iter_provider_modules(TurboDevice.CPU)
     cuda_modules = iter_provider_modules(TurboDevice.CUDA)
@@ -108,6 +118,8 @@ def test_provider_modules_are_discovered_from_provider_packages():
     assert "torchturbo.ops.providers.cuda.swiglu" in cuda_modules
     assert "torchturbo.ops.providers.cuda.cross_entropy_loss" in cuda_modules
     assert "torchturbo.ops.providers.npu.swiglu" in npu_modules
+    assert "torchturbo.ops.providers.npu.weighted_situ_glu" in npu_modules
+    assert "torchturbo.ops.providers.npu._weighted_situ_glu" not in npu_modules
     assert (
         "torchturbo.ops.providers.npu.matmul_add"
         in npu_modules
