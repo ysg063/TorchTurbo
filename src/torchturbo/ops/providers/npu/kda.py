@@ -357,6 +357,14 @@ class AscendCKDA(OpImpl):
         )
 
 
+def _fused_packed_enabled(phase_env: str) -> bool:
+    """Mirror the fla lookup: a phase variable overrides the global one, both default to on."""
+    value = os.environ.get(phase_env)
+    if value is None:
+        value = os.environ.get("FLA_KDA_ENABLE_PACKED_FUSED", "1")
+    return value == "1"
+
+
 @register_op(
     op_name="kda",
     impl_name="fla_kda_fused",
@@ -367,9 +375,11 @@ class AscendCKDA(OpImpl):
 class FlaKDAFused(FlaKDA):
     """Packed ChunkKDA running the fused single-kernel forward and backward.
 
-    Requires FLA_KDA_ENABLE_PACKED_OPT=1 in the launcher environment. Without it the
-    implementation reports itself unavailable, so an explicit selection fails during
-    dispatcher construction instead of quietly running the multi-kernel path.
+    The fused path of the installed fla tree is on by default. It is switched off
+    globally with FLA_KDA_ENABLE_PACKED_FUSED, or for a single phase with its _FWD
+    and _BWD variants. When a phase is switched off, the implementation reports
+    itself unavailable, so an explicit selection fails during dispatcher
+    construction instead of quietly running the multi-kernel path.
 
     Models pass raw beta logits together with use_beta_sigmoid_in_kernel=True, which
     is what the AscendC operator expects. The fused kernel needs beta already
@@ -382,9 +392,18 @@ class FlaKDAFused(FlaKDA):
     """
 
     def available(self) -> bool:
-        if os.environ.get("FLA_KDA_ENABLE_PACKED_OPT") != "1":
+        disabled = [
+            phase
+            for phase, env in (
+                ("forward", "FLA_KDA_ENABLE_PACKED_FUSED_FWD"),
+                ("backward", "FLA_KDA_ENABLE_PACKED_FUSED_BWD"),
+            )
+            if not _fused_packed_enabled(env)
+        ]
+        if disabled:
+            phases = ", ".join(disabled)
             logger.warning_rank0(
-                "fla_kda_fused unavailable: set FLA_KDA_ENABLE_PACKED_OPT=1 in the launcher"
+                f"fla_kda_fused unavailable: fused packed KDA is switched off for {phases}"
             )
             return False
         return super().available()
