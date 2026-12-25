@@ -2,6 +2,8 @@
 
 主要看 [TorchTurbo 端到端训练基准](../scripts/benchmarks/benchmark_kda_e2e_npu.py) 的稳态 step 时间和全局 tokens/s。先在同一后端比较 Ulysses 和 [KCP](https://github.com/fla-org/flash-linear-attention/blob/620fe8dd98353f6ff7aeac7e271b4a3642ea7522/fla/ops/cp/README.md)，再比较两个后端。下表是两个基准共用的 KDA 核心路径。
 
+实际运行的结果和失败记录见 [运行记录](kda_kcp_npu_results.md)。
+
 | 后端 | Ulysses 基线 | KCP 实验路径 |
 | --- | --- | --- |
 | `fla` | TorchTurbo 的 `ops.kda(impl="fla_kda")` | FLA 原生 `chunk_kda(..., cp_context=cp)`，使用 Triton-Ascend |
