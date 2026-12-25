@@ -24,15 +24,18 @@ def _worker(rank, init_file, checkpoint, world_size):
         timeout=timedelta(seconds=45),
     )
 
-    def context(cu, *, group, conv1d_kernel_size, cu_seqlens_cpu, layout):
+    def context(cu, *, group, conv1d_kernel_size, cu_seqlens_cpu):
         assert group is not dist.group.WORLD
         assert cu.tolist() == cu_seqlens_cpu.tolist() == [0, 7, 32]
-        assert conv1d_kernel_size == 4 and layout == "contiguous"
+        assert conv1d_kernel_size == 4
         return group
 
-    def conv(x, weight, activation, cp_context=None, **kwargs):
+    def conv(x, weight, activation, cp_context=None, cu_seqlens=None, cu_seqlens_cpu=None):
         if cp_context is not None:
             assert cp_context is engine.get_sp_info()["sp_group"]
+            assert cu_seqlens is None and cu_seqlens_cpu is None
+        else:
+            assert cu_seqlens.tolist() == cu_seqlens_cpu.tolist() == [0, 7, 32]
         assert x.shape == ((1, 16, 256) if cp_context else (1, 32, 128))
         assert weight.shape == (x.size(-1), 4)
         return x * weight[:, -1], None
@@ -43,7 +46,7 @@ def _worker(rank, init_file, checkpoint, world_size):
 
     sys.modules["fla.ops.cp"] = SimpleNamespace(build_cp_context=context)
     sys.modules["fla.ops.kda"] = SimpleNamespace(chunk_kda=kda)
-    sys.modules["fla.modules.causal_conv1d"] = SimpleNamespace(causal_conv1d=conv)
+    sys.modules["fla.modules.convolution"] = SimpleNamespace(causal_conv1d=conv)
     try:
         args = SimpleNamespace(
             heads=2, layers=2, lengths=[7, 25], sp_size=2, checkpoint=checkpoint, backend="fla",

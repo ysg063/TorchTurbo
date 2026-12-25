@@ -27,7 +27,7 @@ from torchturbo.models.base import TurboModel
 from torchturbo.parallel import FSDPParallelPlan, FSDPPlanSpec
 from torchturbo.runtime import TurboDevice, get_device_runtime
 
-from .benchmark_kda_kcp_npu import DIM, _attention_paths
+from .benchmark_kda_kcp_npu import DIM, _attention_paths, _report_environment
 
 CONV_SIZE = 4
 VOCAB_SIZE = 1024
@@ -251,6 +251,7 @@ def main() -> None:
         parser.error("This benchmark requires Ascend NPU.")
     init_process_group_if_needed()
     try:
+        _report_environment()
         engine, batches = _setup(args)
         _check(engine, batches, args.tolerance)
         result = _measure(engine, batches[args.path], args)

@@ -11,6 +11,7 @@ import math
 import os
 import statistics
 import time
+from importlib.metadata import PackageNotFoundError, version
 from itertools import accumulate
 
 import torch
@@ -25,6 +26,22 @@ OPTIONS = dict(
     safe_gate=True,
     lower_bound=-5.0,
 )
+
+
+def _report_environment() -> None:
+    if dist.get_rank() != 0:
+        return
+
+    import fla
+
+    packages = ("torch", "torch_npu", "triton", "triton-ascend", "transformers", "flash-linear-attention-npu-a3")
+    versions = {"fla": fla.__version__}
+    for package in packages:
+        try:
+            versions[package] = version(package)
+        except PackageNotFoundError:
+            versions[package] = None
+    print(json.dumps({"versions": versions, "fla_path": fla.__file__}), flush=True)
 
 
 def _merge(summary, cp, *, forward):
@@ -122,7 +139,7 @@ def _attention_paths(backend, host, cu, group, conv_size=None):
     from torchturbo.ops import ops
 
     cp = build_cp_context(
-        cu, group=group, cu_seqlens_cpu=host, layout="contiguous", conv1d_kernel_size=conv_size,
+        cu, group=group, cu_seqlens_cpu=host, conv1d_kernel_size=conv_size,
     )
     size = group.size()
     if backend == "ascendc":
@@ -134,7 +151,7 @@ def _attention_paths(backend, host, cu, group, conv_size=None):
         from fla.ops.kda import chunk_kda
 
     def convolve(x, weight, **kwargs):
-        from fla.modules.causal_conv1d import causal_conv1d
+        from fla.modules.convolution import causal_conv1d
 
         y, _ = causal_conv1d(x=x.flatten(2), weight=weight, activation="silu", **kwargs)
         return y.view_as(x)
@@ -268,6 +285,7 @@ def main() -> None:
     runtime.set_device(int(os.environ["LOCAL_RANK"]))
     dist.init_process_group(backend=runtime.dist_backend)
     try:
+        _report_environment()
         get_or_create_ops(device_runtime=runtime)
         group = dist.group.WORLD
         device = torch.device("npu", torch.npu.current_device())

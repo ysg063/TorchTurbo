@@ -1,6 +1,6 @@
 # 在昇腾上对比 KDA 的 KCP 和 Ulysses
 
-主要看 [TorchTurbo 端到端训练基准](../scripts/benchmarks/benchmark_kda_e2e_npu.py) 的稳态 step 时间和全局 tokens/s。先在同一后端比较 Ulysses 和 [KCP](https://github.com/fla-org/flash-linear-attention/blob/4568ede174d832d53251deb5caec27f44449ce33/fla/ops/cp/README.md)，再比较两个后端。下表是两个基准共用的 KDA 核心路径。
+主要看 [TorchTurbo 端到端训练基准](../scripts/benchmarks/benchmark_kda_e2e_npu.py) 的稳态 step 时间和全局 tokens/s。先在同一后端比较 Ulysses 和 [KCP](https://github.com/fla-org/flash-linear-attention/blob/620fe8dd98353f6ff7aeac7e271b4a3642ea7522/fla/ops/cp/README.md)，再比较两个后端。下表是两个基准共用的 KDA 核心路径。
 
 | 后端 | Ulysses 基线 | KCP 实验路径 |
 | --- | --- | --- |
@@ -9,30 +9,49 @@
 
 两个后端复用 FLA 的 `build_cp_context` 生成连续分片元数据。FLA 两条路径使用默认反向重算，AscendC 两条路径保存中间量。跨后端比较包含这种差异和算子拆分的影响。不能将全部差值归因于通信。
 
-## 准备环境
+## 准备主仓 A3 镜像
 
-源码核对基于 2026-12-24 的 [FLA 4568ede](https://github.com/fla-org/flash-linear-attention/tree/4568ede174d832d53251deb5caec27f44449ce33) 和 [fla-npu 6541d26](https://github.com/flashserve/flash-linear-attention-npu/tree/6541d261e446456d02493b997c31e3fc8421680b)。这是接口核对版本，组合路径尚未在 NPU 上验收。优先用独立 A2/A3 测试环境，加载对应的 CANN toolkit 和芯片 ops 环境，确认 `npu-smi info` 能看到目标卡。
+以 [TorchTurbo 主仓 9e7a12c 的 NPU Dockerfile](https://github.com/inclusionAI/TorchTurbo/blob/9e7a12c36eae39c8d79d92f8bd70730743722b13/docker/npu/Dockerfile_aarch64) 为准。四组实验使用同一个 A3 镜像，保留镜像内的算子包和补丁。不要在容器内再安装其他版本的 FLA、fla-npu 或 Triton。
 
-- [FLA 安装说明](https://github.com/fla-org/flash-linear-attention/blob/4568ede174d832d53251deb5caec27f44449ce33/INSTALL.md) 的 NPU extra 指定 torch 2.10.0、torch_npu 2.10.0.post7、torchvision 0.25.0、triton-ascend 3.6.0。确认导入的是指定源码，避免同名 fla-core 或其他分支覆盖。
-- [fla-npu 构建说明](https://github.com/flashserve/flash-linear-attention-npu/blob/6541d261e446456d02493b997c31e3fc8421680b/README.md) 要求 A2/A3 源码编译使用 CANN 9.2.0 或更高版本。旧版 wheel 可能能跑普通 KDA，却缺少 CP 或分拆的 Prepare / Finalize 接口。只跑 FLA 时可以跳过 fla-npu。
+| 组件 | 镜像版本及来源 |
+| --- | --- |
+| 基础镜像 | `quay.io/ascend/cann:9.2.1-a3-openeuler24.03-py3.11` |
+| 框架 | `torch==2.10.0+cpu.nomimalloc`、`torch_npu==2.10.0.post7`、`transformers==5.23.0` |
+| Triton | 依次安装 `triton==3.5.0` 和 `triton-ascend==3.2.2.post2` |
+| FLA | [620fe8dd](https://github.com/fla-org/flash-linear-attention/tree/620fe8dd98353f6ff7aeac7e271b4a3642ea7522) 加 [HCCL 和 KDA 反向修复](../docker/npu/patches/flash-linear-attention/0001-hccl_fix_uboverflow.patch)，版本为 `0.6.0+fix0001` |
+| fla-npu | [ec7585b3](https://github.com/flashserve/flash-linear-attention-npu/tree/ec7585b32cfd63cbf1734a11ba51a99cb94b7361) 加 [KDA 前向舍入修复](../docker/npu/patches/flash-linear-attention-npu/0001-kda_fix_forward_rounding.patch)，使用 `FLA_NPU_SOC=ascend910_93` 和 `FLA_NPU_LOCAL_VERSION=post1.fix0001` 构建 `flash-linear-attention-npu-a3==26.10.0+post1.fix0001` |
 
-在已安装 TorchTurbo 运行依赖及匹配的 torch、torch_npu、Triton-Ascend 的环境中，以下命令以 A3 为例。A2 将 `ascend910_93` 改为 `ascend910b`。构建目录用新建临时目录，避免混用旧 wheel。
+已有该镜像可以直接使用。需要重建时，在 AArch64 构建机上从 TorchTurbo 根目录运行。构建上下文选 `docker/npu`，以便 Dockerfile 复制两个补丁目录。
 
 ```bash
-work=$(mktemp -d)
-git clone https://github.com/fla-org/flash-linear-attention.git "$work/fla"
-git -C "$work/fla" checkout 4568ede174d832d53251deb5caec27f44449ce33
-python -m pip install "$work/fla"
-git clone https://github.com/flashserve/flash-linear-attention-npu.git "$work/fla-npu"
-git -C "$work/fla-npu" checkout 6541d261e446456d02493b997c31e3fc8421680b
-(
-  cd "$work/fla-npu" || exit 1
-  python -m pip install -r requirements.txt
-  FLA_NPU_SOC=ascend910_93 python scripts/build_wheel.py
-  python -m pip install --no-deps dist/*.whl
-)
-python -c 'import torch_npu, fla, fla_npu; from fla.utils import IS_NPU; print(fla.__file__, fla_npu.__file__, IS_NPU)'
+docker build -f docker/npu/Dockerfile_aarch64 -t torchturbo-kcp:a3 docker/npu
 ```
+
+在已挂载昇腾设备和 TorchTurbo 源码的容器内执行以下检查。若仅有基础训练镜像，先补齐 [TorchTurbo 运行依赖](../pyproject.toml) 中缺少的包。确认 `fla` 和 `fla_npu` 从镜像加载，避免本地源码遮蔽已安装的包。
+
+```bash
+npu-smi info
+python - <<'PY'
+from importlib.metadata import version
+import torch_npu
+import fla
+import fla_npu
+from fla.modules.convolution import causal_conv1d
+from fla.ops.cp import build_cp_context
+from fla.ops.kda import chunk_kda
+from fla_npu.ops.ascendc import (
+    npu_chunk_fwd_h, npu_chunk_gated_delta_rule_bwd_dhu,
+    npu_chunk_kda_fwd_prepare, npu_chunk_kda_fwd_finalize,
+    npu_chunk_kda_bwd_prepare, npu_chunk_kda_bwd_finalize,
+    npu_pre_process_fwd_kernel_merged, npu_pre_process_bwd_kernel_merged,
+    npu_merge_fwd_bwd_kernel,
+)
+print(fla.__version__, fla.__file__)
+print(version("flash-linear-attention-npu-a3"), fla_npu.__file__)
+PY
+```
+
+两个基准启动时由 rank 0 打印 `versions` 和 `fla_path`。先核对版本再比较性能，`null` 表示未找到对应发行包的元数据。镜像内的 [build_cp_context](https://github.com/fla-org/flash-linear-attention/blob/620fe8dd98353f6ff7aeac7e271b4a3642ea7522/fla/ops/cp/context.py#L163-L180) 默认连续切分，不接受 `layout` 参数。导入检查只验证 Python 入口，仍需用下面的两卡实验验证设备内核、跨卡通信和数值。
 
 ## 主测试 · TorchTurbo 端到端训练
 
@@ -54,7 +73,7 @@ done
 
 - 独立的 `TurboModel` 通过 `engine.build_model(load_weights=False)` 构建并初始化。每个 SP 组共享一行随机 token，DP 组使用不同种子。固定输入和文档边界，计时前构建 CP 元数据，不含数据加载、分词、编译预热或保存 checkpoint。
 - TorchTurbo 在模型入口切分序列，每个 KDA 层由 FSDP2 分片。完整 step 包含清梯度、embedding、多层 KDA、LM head、`engine.compute_loss` 的 packed next-token 交叉熵、反向与梯度同步，以及 `engine.prepare_optimizer` 创建的 AdamW 更新。loss 按 TorchTurbo SFT 适配器的无 `num_items_in_batch` 路径乘回 SP 大小。
-- 每层使用 RMSNorm、QKV/衰减/beta 投影、三路核宽 4 的因果卷积、KDA、逐头 RMSNorm、输出门控、输出投影和残差。四路均用 [FLA Triton 卷积](https://github.com/fla-org/flash-linear-attention/blob/4568ede174d832d53251deb5caec27f44449ce33/fla/modules/causal_conv1d/cp.py)，Ulysses 在聚合序列后卷积，KCP 通过 SP 组交换同文档历史及其梯度。`--backend` 只指定 KDA 后端。KCP 编排在基准内完成，不需要改训练 YAML 或注册业务模型。
+- 每层使用 RMSNorm、QKV/衰减/beta 投影、三路核宽 4 的因果卷积、KDA、逐头 RMSNorm、输出门控、输出投影和残差。四路均用 [FLA Triton 卷积](https://github.com/fla-org/flash-linear-attention/blob/620fe8dd98353f6ff7aeac7e271b4a3642ea7522/fla/modules/conv/cp/ops.py)，Ulysses 在聚合序列后卷积，KCP 通过 SP 组交换同文档历史及其梯度。`--backend` 只指定 KDA 后端。KCP 编排在基准内完成，不需要改训练 YAML 或注册业务模型。
 - 默认 4 层、8 头、头维 128、隐藏维度 `heads * 128`、词表 1024、BF16 混合精度、AdamW 学习率 1e-4 和权重衰减 0.01。默认启用 TorchTurbo 层级激活重算，用 `--no-checkpoint` 关闭。模型不包含 FFN、MoE 或其他注意力层。改变头数也会改变投影计算量。
 - `--sp-size` 默认等于总卡数，至少为 2，必须能整除总卡数、头数和全局序列长度。每卡至少 3 个 token。每篇长度为正，至少有一篇包含两个 token。每张卡只处理本 SP 组的一段，不能重复计算吞吐。
 
@@ -140,4 +159,4 @@ done
 
 ### 两条 KCP 路径的计时范围
 
-FLA 直接调用 [chunk_kda](https://github.com/fla-org/flash-linear-attention/blob/4568ede174d832d53251deb5caec27f44449ce33/fla/ops/kda/chunk.py) 的 eager CP 路径。AscendC 原型在 Prepare 和扫描之间调用 [fla-npu 的 CP 算子](https://github.com/flashserve/flash-linear-attention-npu/tree/6541d261e446456d02493b997c31e3fc8421680b/fla/ops/ascendc/cp)，由脚本发起 HCCL AllGather。前向发送末篇摘要并把 h0 写入首篇，反向发送首篇摘要并把 dht 写入末篇。两条路径都在计时前构建分片元数据。脚本测量整条 KDA 路径，未单独计时摘要生成、通信或合并。
+FLA 直接调用 [chunk_kda](https://github.com/fla-org/flash-linear-attention/blob/620fe8dd98353f6ff7aeac7e271b4a3642ea7522/fla/ops/kda/chunk.py) 的 eager CP 路径。AscendC 原型在 Prepare 和扫描之间调用 [fla-npu 的 CP 算子](https://github.com/flashserve/flash-linear-attention-npu/tree/ec7585b32cfd63cbf1734a11ba51a99cb94b7361/fla/ops/ascendc/cp)，由脚本发起 HCCL AllGather。前向发送末篇摘要并把 h0 写入首篇，反向发送首篇摘要并把 dht 写入末篇。两条路径都在计时前构建分片元数据。脚本测量整条 KDA 路径，未单独计时摘要生成、通信或合并。
